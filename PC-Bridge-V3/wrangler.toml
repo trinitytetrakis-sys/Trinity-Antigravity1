@@ -1,0 +1,17 @@
+name = "trinity-rebuild-pc-heartbeat"
+main = "cloud-entry.mjs"
+compatibility_date = "2026-01-01"
+workers_dev = false
+preview_urls = false
+
+[[durable_objects.bindings]]
+name = "BRIDGE_STATE"
+class_name = "BridgeState"
+
+# Dedicated training identity; provision TRAINING_HEARTBEAT_PUBLIC_JWK separately.
+[vars]
+BRIDGE_SUMMARY_DEVICE = "basterix-training"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["BridgeState"]

@@ -1,0 +1,100 @@
+name: Trinity rebuild cloud verification
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/trinity-rebuild-cloud.yml'
+      - 'scripts/check-trinity-cloud.sh'
+      - 'scripts/check-trinity-domain-ownership.mjs'
+      - 'scripts/sync-root-wrangler.mjs'
+      - 'tests/root-wrangler-entrypoint.test.mjs'
+      - 'src/index.ts'
+      - 'wrangler.jsonc'
+      - 'Trinity/**'
+      - 'packages/trinity-v2/**'
+      - 'PC-Bridge-V3/**'
+  schedule:
+    # Daily verification only; the schedule never gets Cloudflare credentials.
+    - cron: '23 5 * * *'
+  workflow_dispatch:
+    inputs:
+      expected_commit_sha:
+        description: 'Exact main commit to upload as a Worker version (no live deployment)'
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: trinity-rebuild-cloud-${{ github.ref }}-${{ github.event_name == 'schedule' && 'scheduled' || 'change' }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Fetch exact commit without recursing into legacy gitlinks
+        env:
+          CHECKOUT_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = uscolective-byte/Trinity-antigravity
+          [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
+          git init -q
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          authorization="$(printf 'x-access-token:%s' "$CHECKOUT_TOKEN" | base64 -w0)"
+          printf '::add-mask::%s\n' "$authorization"
+          GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader \
+            GIT_CONFIG_VALUE_0="AUTHORIZATION: Basic $authorization" GIT_TERMINAL_PROMPT=0 \
+            git -c protocol.version=2 fetch --no-tags --no-recurse-submodules --depth=1 origin "$GITHUB_SHA"
+          unset CHECKOUT_TOKEN authorization
+          git -c submodule.recurse=false checkout --detach "$GITHUB_SHA"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: |
+            Trinity/package-lock.json
+            packages/trinity-v2/package-lock.json
+      - name: Install locked verification and build dependencies
+        run: |
+          npm ci --prefix packages/trinity-v2 --ignore-scripts
+          npm ci --prefix Trinity --ignore-scripts
+      - name: Verify the rebuild and bundle both Worker targets without releasing
+        env:
+          TRINITY_BUNDLE_OUT: ${{ runner.temp }}/trinity-worker-bundle
+        run: bash scripts/check-trinity-cloud.sh
+      - name: Publish the verified bundle and checksum
+        if: github.event_name != 'schedule'
+        uses: actions/upload-artifact@v4
+        with:
+          name: trinity-worker-${{ github.sha }}
+          path: ${{ runner.temp }}/trinity-worker-bundle/
+          if-no-files-found: error
+          retention-days: 3
+      - name: Upload versions without deploying (explicit owner dispatch)
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          EXPECTED_SHA: ${{ inputs.expected_commit_sha }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.TRINITY_REBUILD_UPLOAD_TOKEN || secrets.CLOUDFLARE_API_TOKEN || secrets.CF_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: b60342e5e52f5646fbd4e913bb409334
+          WRANGLER_SEND_METRICS: 'false'
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = uscolective-byte/Trinity-antigravity
+          test "$GITHUB_REF" = refs/heads/main
+          test "$GITHUB_ACTOR" = uscolective-byte
+          test "$GITHUB_TRIGGERING_ACTOR" = "$GITHUB_ACTOR"
+          [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ ]]
+          test "$EXPECTED_SHA" = "$GITHUB_SHA"
+          test -n "$CLOUDFLARE_API_TOKEN" || { echo "::error::Cloudflare upload credential is not configured."; exit 1; }
+          for target in stage portal; do
+            node Trinity/node_modules/wrangler/bin/wrangler.js versions upload \
+              --config "Trinity/wrangler.rebuild-$target.jsonc" --keep-vars --strict \
+              --var "REBUILD_COMMIT:$GITHUB_SHA" --tag "$GITHUB_SHA"
+          done

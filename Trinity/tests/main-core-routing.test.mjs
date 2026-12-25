@@ -1,0 +1,70 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import portal from '../src/index.rebuild.js';
+import { forwardProductionCore, serveMainWorkerChat } from '../src/main-core-routing.mjs';
+
+test('main gateway preserves the original host, body and Access header', async () => {
+  const request = new Request('https://auru.space/api/chat?test=1', {
+    method: 'POST',
+    headers: { origin: 'https://auru.space', 'cf-access-jwt-assertion': 'synthetic-only' },
+    body: '{"message":"Hello"}',
+  });
+  const response = await forwardProductionCore(request, { REBUILD_PORTAL_CORE: {
+    async fetch(input) {
+      assert.equal(input, request);
+      assert.equal(input.headers.get('cf-access-jwt-assertion'), 'synthetic-only');
+      assert.equal(await input.text(), '{"message":"Hello"}');
+      return new Response('protected', { status: 403 });
+    },
+  }});
+  assert.equal(response.status, 403);
+  assert.equal(await response.text(), 'protected');
+});
+
+test('only the four exact existing apex routes and unrelated hosts stay local', async () => {
+  for (const path of ['/health', '/ready', '/mcp', '/connect/meta']) {
+    assert.equal(await forwardProductionCore(new Request('https://auru.space' + path), {}), null);
+  }
+  for (const host of ['auru.dev', 'browser.auru.space', 'local.invalid']) {
+    assert.equal(await forwardProductionCore(new Request('https://' + host + '/'), {}), null);
+  }
+  for (const path of ['/', '/mcp/', '/api/tools/execute', '/%6dcp']) {
+    const response = await forwardProductionCore(new Request('https://auru.space' + path), {});
+    assert.equal(response.status, 503);
+    assert.equal(response.headers.get('cache-control'), 'no-store');
+  }
+});
+
+test('a provider exception fails closed rather than exposing the legacy router', async () => {
+  const response = await forwardProductionCore(new Request('https://auru.space/'), {
+    REBUILD_PORTAL_CORE: { fetch() { throw new Error('private-error'); } },
+  });
+  assert.equal(response.status, 503);
+  assert.deepEqual(await response.json(), { error: 'trinity-core-unavailable' });
+});
+
+test('opt-in main Worker runs the real chat handler and never delegates the request', async () => {
+  const env = {
+    TRINITY_MAIN_CHAT_DIRECT:'true', ACCESS_OWNER_EMAIL:'owner@example.test', ACCESS_AUDIENCE:'owner-aud',
+    TRINITY_GITHUB_ISSUES_TOKEN:'do-not-project', DB:{}, REBUILD_PORTAL_CORE:{fetch(){assert.fail('never forward direct chat');}},
+  };
+  const chat=()=>new Request('https://auru.space/api/chat',{
+    method:'POST',headers:{origin:'https://auru.space','content-type':'application/json'},
+    body:JSON.stringify({message:'/čas'}),
+  });
+  assert.equal((await serveMainWorkerChat(chat(),env,{},portal)).status,403);
+  const ctx={access:{aud:'owner-aud',getIdentity:async()=>({email:'owner@example.test'})}};
+  const guarded={fetch(req,scoped,context){
+    for(const key of ['TRINITY_GITHUB_ISSUES_TOKEN','DB','REBUILD_PORTAL_CORE']) assert.ok(!(key in scoped));
+    return portal.fetch(req,scoped,context);
+  }};
+  const result=await serveMainWorkerChat(chat(),env,ctx,guarded);
+  assert.equal(result.status,200);
+  assert.equal(result.headers.get('x-trinity-chat-runtime'),'main-worker');
+  assert.equal((await result.json()).source.kind,'server-clock');
+  assert.equal(await serveMainWorkerChat(chat(),{...env,TRINITY_MAIN_CHAT_DIRECT:'false'},ctx,portal),null);
+  for(const path of ['/health','/mcp','/github','/api/chat/']) {
+    assert.equal(await serveMainWorkerChat(new Request('https://auru.space'+path),env,ctx,portal),null);
+  }
+  assert.equal((await serveMainWorkerChat(chat(),env,ctx,{fetch(){throw Error('failed');}})).status,503);
+});
