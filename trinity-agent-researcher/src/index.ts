@@ -1,3 +1,5 @@
+import packageMetadata from '../package.json' with { type: 'json' };
+
 const worker = 'trinity-agent-researcher';
 
 async function search(query: string, language: 'sk' | 'en') {
@@ -26,7 +28,7 @@ async function search(query: string, language: 'sk' | 'en') {
 export default {
   async fetch(req: Request): Promise<Response> {
     const path = new URL(req.url).pathname;
-    if (req.method === 'GET' && path === '/health') return Response.json({ok:true,service:worker,status:'serving'});
+    if (req.method === 'GET' && path === '/health') return Response.json({ok:true,service:worker,status:'serving',version:packageMetadata.version});
     if (path !== '/research' && path !== '/') return Response.json({error:'not-found'},{status:404});
     if (req.method !== 'POST') return Response.json({error:'post-required'},{status:405});
     const body = await req.json().catch(()=>null) as {query?:unknown;topic?:unknown}|null;

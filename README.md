@@ -1,5 +1,16 @@
 # Trinity Antigravity
 
+## Kanonický zdroj a oddelenie nasadenia (BASTERIX, 25.12.2026)
+
+**Jediný kanonický repozitár zdrojového kódu je [trinitytetrakis-sys/Trinity-Antigravity1](https://github.com/trinitytetrakis-sys/Trinity-Antigravity1), vetva `main`.** Východisková verifikovaná kópia: commit `6809d19ce5f698ebba826fc06f0542630f5b6cd2`, strom `d480a6a31e7d5711c042dd92ff5e0064f0e3c401`.
+
+- Pôvodný [uscolective-byte/Trinity-antigravity](https://github.com/uscolective-byte/Trinity-antigravity) je zachovaná, nemenná záloha. Nové zmeny zdrojov smerujú iba do kanonického repozitára cez chránené PR; zálohu automaticky neprepisuj.
+- Toto rozhodnutie o zdrojoch nie je prenesenie živej prevádzky. `auru.space` zatiaľ používa pôvodné nasadenie (posledný hlásený commit `e90c1e81`; živý stav treba overiť samostatne). `auru.dev` je určená výhradne pre ukážky vytváraných webov. Cloudflare účty, bindingy, DNS, Secrets, billing ani trasy sa touto dokumentačnou zmenou nemenia.
+- Nižšie generovaný blok verzie odráža ešte pôvodnú konfiguráciu runtime (`TRINITY_SOURCE` a nasadzovacie poistky), nie rozhodnutie o kanonickom zdroji. Nasadenie z nového repozitára zostáva zablokované kontrolami identity a samostatnými produkčnými poistkami. Neoslabuj ich ani neobchádzaj účtovné limity.
+- `.env.example` uvádza nový kanonický GitHub slug **len pre lokálnu prípravu zdrojov** bez prihlasovacích údajov. Skutočný `.env` nekopíruj zo žiadneho účtu a nepridávaj do GitHubu. Produkčné tokeny nepoužívaj v offline testoch. Nepovažuj zmenu šablóny za novú konfiguráciu Workera.
+- Pred samostatne schválenou migráciou nasadenia over nemenné ID repozitára a vlastníka, chránenú vetvu, CI a schválené workflow SHA, OIDC a oprávnenia, Cloudflare Builds/Routes/Secrets/bindingy, D1 preflight, rozpočet, rollback a živé A/B/C dôkazy. Až potom synchronizuj runtime verziu, config a nasadzovacie poistky bez zrušenia kontroly.
+
+
 > **Stav zdrojov, 25.12.2026:** zmena [a1836f2](https://github.com/uscolective-byte/Trinity-antigravity/commit/a1836f24fed87e3b524cbbf24da645a2ea912bc7) pridáva do zdroja stránku /school, správu vlastných tém učenia v prehliadači a JSON export. Autor uvádza 21/21 testov a dry-run; aktuálne GitHub Actions zlyhali. Tento záznam nepreukazuje živé nasadenie ani autonómne školenie. Nižšie uvedené prevádzkové snímky sú historické.
 >
 > **Dokumentácia 1+1:** v každej kontrolovanej zmene aktualizuj aspoň jeden aktívny udržiavaný Markdown súbor. Pre upravený existujúci dokument ulož jeho presnú predošlú verziu do `.documentation/previous/<rovnaká cesta>` príkazom `node scripts/rotate-documentation.mjs --base HEAD` pred commitom. CI iba kontroluje; staršie verzie zostávajú v Git histórii. Nevymazáva historické záznamy, archív, zdrojový kód ani iné dáta. Zverejnenie je samostatný schválený commit/push, nie nasadenie.
@@ -16,7 +27,7 @@
 
 Trinity je AI projekt Underground Street Collective. **Ivan Sabo (Basterix) je tvorca pôvodného konceptu, zakladateľ a vlastník projektu.**
 
-Tento repozitár obsahuje Trinity nasadenú na Cloudflare. Osobná Trinity v ChatGPT je samostatná služba: nepreberá automaticky pamäť, prihlásenia ani nástroje do tohto Workera. Slack, Discord a Instagram nie sú miestom, kde beží produkčný Worker.
+Tento repozitár obsahuje zdroj Trinity; prítomnosť rovnakej kópie nedokazuje jej nasadenie na Cloudflare. Osobná Trinity v ChatGPT je samostatná služba: nepreberá automaticky pamäť, prihlásenia ani nástroje do tohto Workera. Slack, Discord a Instagram nie sú miestom, kde beží produkčný Worker.
 
 <!-- trinity-release:start -->
 Verzia zdroja: **11.1.0**. Repozitár: [uscolective-byte/Trinity-antigravity](https://github.com/uscolective-byte/Trinity-antigravity), vetva **`main`**.

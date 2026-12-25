@@ -42,7 +42,11 @@ jobs:
           CHECKOUT_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          test "$GITHUB_REPOSITORY" = uscolective-byte/Trinity-antigravity
+          # Source-only verification admits exactly the owner-selected source and retained original.
+          case "$GITHUB_REPOSITORY" in
+            trinitytetrakis-sys/Trinity-Antigravity1|uscolective-byte/Trinity-antigravity) ;;
+            *) exit 1 ;;
+          esac
           [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
           git init -q
           git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
@@ -78,7 +82,7 @@ jobs:
           if-no-files-found: error
           retention-days: 3
       - name: Upload versions without deploying (explicit owner dispatch)
-        if: github.event_name == 'workflow_dispatch'
+        if: github.event_name == 'workflow_dispatch' && github.repository == 'uscolective-byte/Trinity-antigravity'
         env:
           EXPECTED_SHA: ${{ inputs.expected_commit_sha }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.TRINITY_REBUILD_UPLOAD_TOKEN || secrets.CLOUDFLARE_API_TOKEN || secrets.CF_API_TOKEN }}
