@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import worker from '../src/index.ts';
+import metadata from '../package.json' with { type: 'json' };
 const ask=query=>worker.fetch(new Request('https://trinity.internal/research',{method:'POST',body:JSON.stringify({query})}));
 
 test('only fixed Wikipedia hosts, fallback on empty results and citation by page id',async t=>{
@@ -23,4 +24,14 @@ test('invalid input and unavailable sources never return success',async t=>{
   assert.equal((await ask('a'.repeat(201))).status,400);
   assert.equal(fetch.mock.callCount(),0);
   assert.equal((await ask('Bratislava')).status,502);
+});
+
+// The health endpoint is local and must not trigger research/network calls.
+test('health reports authoritative independent package version without network',async t=>{
+  const fetch=t.mock.method(globalThis,'fetch',async()=>{throw new Error('unexpected network')});
+  const response=await worker.fetch(new Request('https://research.internal/health'));
+  assert.equal(response.status,200);
+  assert.match(metadata.version,/^\d+\.\d+\.\d+$/);
+  assert.deepEqual(await response.json(),{ok:true,service:'trinity-agent-researcher',status:'serving',version:metadata.version});
+  assert.equal(fetch.mock.callCount(),0);
 });

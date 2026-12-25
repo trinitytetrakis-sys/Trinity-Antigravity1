@@ -34,6 +34,19 @@ test('Universal Non-AI GET /health probe contract on all root worker stubs', asy
     let workerDir = path.join(ROOT_DIR, workerName);
     if (!fs.existsSync(workerDir)) workerDir = path.join(ROOT_DIR, 'Archive', 'legacy-templates', workerName);
     const tsFile = path.join(workerDir, 'src', 'index.ts');
+    // Researcher is independently versioned; verify its actual health response
+    // against authoritative package metadata rather than the legacy release label.
+    if (workerName === 'trinity-agent-researcher') {
+      const metadata = JSON.parse(fs.readFileSync(path.join(workerDir, 'package.json'), 'utf8'));
+      assert.match(metadata.version, /^\d+\.\d+\.\d+$/);
+      const {default: service} = await import(pathToFileURL(tsFile).href);
+      const response = await service.fetch(new Request('https://research.internal/health'));
+      assert.equal(response.status, 200);
+      assert.deepEqual(await response.json(), {
+        ok: true, service: workerName, status: 'serving', version: metadata.version,
+      });
+      continue;
+    }
     if (fs.existsSync(tsFile)) {
       const content = fs.readFileSync(tsFile, 'utf8');
       assert.ok(
