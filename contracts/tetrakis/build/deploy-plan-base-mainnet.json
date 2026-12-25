@@ -1,0 +1,19 @@
+{
+  "timestamp": "2026-11-21T10:29:43.933Z",
+  "network": "Base MAINNET (REAL MONEY, IRREVERSIBLE)",
+  "chainId": 8453,
+  "contract": "TetrakisToken",
+  "symbol": "TTK",
+  "totalSupply": "1,000,000,000 TTK (10^27 wei, fixed, no mint)",
+  "allocations": {
+    "0xeD9777Ea27f04BBC66b788F540214475EF877135": "1,000,000 TTK",
+    "0x4d308452a96D7dAbFd2f33d92677A3a2724f387e": "999,000,000 TTK"
+  },
+  "deployerAddress": null,
+  "deployerBalanceWei": null,
+  "estimatedGasUnits": "623431",
+  "maxCostWei": "8229287000000",
+  "bytecodeSha256": "0x56db916b2ea94060ff4ab021599ff12ed2facb47d4eb5fefdf4542c550c91db8",
+  "runtimeKeccak256": "0xb921b6c2134080465edf73f991fc52e40dc63a5e56bcaa27e67d7e484c191c20",
+  "status": "PLAN_NO_DEPLOYER_KEY_SUPPLIED"
+}

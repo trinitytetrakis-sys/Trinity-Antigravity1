@@ -1,0 +1,736 @@
+import { toolCheck, toolCheckCommand } from './rebuild-tool-check.mjs';
+import { installTrinityVoice } from './trinity-voice.mjs';
+import { handleGitHubWorkspace, connectorCatalog } from './rebuild-github-ui.mjs';
+import { handlePrivateNote } from './rebuild-private-note.mjs';
+import { handleWebBuilder, buildStaticPage } from './rebuild-web-builder.mjs';
+import { clockReply, toolReply } from './rebuild-tools.mjs';
+import { memoryRequest } from './rebuild-memory.mjs';
+import { createOpsTicket, listOpsTickets, decideOpsTicket } from './rebuild-ops-tickets.mjs';
+import { renderOps } from './rebuild-ops-ui.mjs';
+import { portalCss, renderPortal } from './rebuild-portal-ui.mjs';
+import { handleWallet } from './rebuild-wallet.mjs';
+import { handleMobile } from './rebuild-mobile.mjs';
+import { boundedBriefText, briefKeys, parseHustleBrief, hustleDraft } from './rebuild-hustle-brief.mjs';
+import { readRebuildBridgeStatus } from './rebuild-bridge-status.js';
+import { verifyRebuildAccess } from './rebuild-access.js';
+import core from '../../packages/trinity-v2/src/workers/core-v2-candidate.mjs';
+import { foundation, getLesson, lessonIds, normalizeTrainingHistory, trainingCases } from '../../packages/trinity-v2/src/lib/foundation.mjs';
+
+import { getHandbook, handbookTopic } from '../../packages/trinity-v2/src/lib/rebuild-knowledge.mjs';
+
+const stagingHost = 'auru.dev';
+const portalHost = 'auru.space';
+const stagingPrefix = '/trinity-rebuild';
+const loopback = new Set(['localhost', '127.0.0.1', '[::1]']);
+const headers = {
+  'cache-control': 'no-store',
+  'x-content-type-options': 'nosniff',
+  'content-security-policy': "default-src 'none'; script-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
+};
+const json = (body, status = 200, extra) => Response.json(body, { status, headers: { ...headers, ...extra } });
+const method = (allowed) => json({ error: 'method-not-allowed' }, 405, { allow: allowed });
+const htmlEscape = (s) => s.replace(/[&<>"']/g, (c) => ({
+  '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+})[c]);
+const html = (content, options = {}) => new Response(
+  '<!doctype html><html lang="sk"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Trinity</title>' + (options.stylesheet ? '<link rel="stylesheet" href="' + options.stylesheet + '">' : '') + '<main>' + content + '</main></html>',
+  { status: options.status ?? 200, headers: { ...headers, 'content-type': 'text/html; charset=utf-8',
+    'content-security-policy': headers['content-security-policy']
+      .replace("form-action 'none'", options.form ? "form-action 'self'" : "form-action 'none'") +
+      (options.stylesheet ? "; style-src 'self'" : ''), } },
+);
+const webEditCommand = /^(?:trinity[, ]+)?(uprav|oprav|vylep[šs]i)(?:\s+mi)?\s+(?:(?:tento|posledn[ýy])\s+)?web(?:ov[úu] str[áa]nku|str[áa]nku)?\s*(?:\|([\s\S]*)|[.!?])?$/iu;
+const staticChat = `
+const form = document.querySelector('#chat');
+const field = document.querySelector('#message');
+const result = document.querySelector('#result');
+const clear = document.querySelector('#clear-chat');
+const pc = document.querySelector('#check-pc');
+const summary = document.querySelector('#pc-summary');
+const turns = document.querySelector('#turns');
+const welcome = document.querySelector('#welcome');
+const send = form.querySelector('button[type="submit"]');
+const history = [];
+const voice = (${installTrinityVoice.toString()})({ document, window: typeof window === 'undefined' ? null : window, field, isBusy: () => busy });
+let previous = '';
+let busy = false;
+let downloadUrl;
+let draftPage;
+const isWebEdit = new RegExp(${JSON.stringify(webEditCommand.source)}, 'iu');
+const isToolCheck = new RegExp(${JSON.stringify(toolCheckCommand.source)}, 'iu');
+function resetDownload() {
+  if (downloadUrl) URL.revokeObjectURL(downloadUrl);
+  downloadUrl = undefined;
+}
+function showPageDownload(html) {
+  downloadUrl = URL.createObjectURL(new Blob([html], {type:'text/html;charset=utf-8'}));
+  const link = document.createElement('a');
+  link.href = downloadUrl;
+  link.download = 'trinity-web.html';
+  link.textContent = 'Stiahnuť vytvorenú stránku HTML';
+  result.append(document.createElement('br'), link);
+}
+
+function showLocalFilePicker() {
+  const label = document.createElement('label');
+  label.append('Vyber textový súbor: ');
+  const picker = document.createElement('input');
+  picker.type = 'file';
+  picker.accept = '.txt,.md,.csv,.log,.json';
+  const preview = document.createElement('pre');
+  preview.setAttribute('aria-live', 'polite');
+  picker.addEventListener('change', async () => {
+    const file = picker.files?.[0];
+    picker.value = '';
+    preview.textContent = '';
+    if (!file) return;
+    if (!/[.](?:txt|md|csv|log|json)$/i.test(file.name) || file.size > 256 * 1024) {
+      preview.textContent = 'Vyber textový súbor do 256 KiB.';
+      return;
+    }
+    picker.disabled = true;
+    try { preview.textContent = await file.text(); }
+    catch { preview.textContent = 'Súbor sa nepodarilo prečítať.'; }
+    finally { picker.disabled = false; }
+  });
+  label.append(picker);
+  result.append(document.createElement('br'), label, preview);
+}
+
+function addTurn(actor, message, user = false) {
+  const turn = document.createElement('div');
+  turn.className = user ? 'turn is-user' : 'turn';
+  const name = document.createElement('b');
+  name.textContent = actor;
+  const text = document.createElement('p');
+  text.textContent = message;
+  turn.append(name, text);
+  turns.append(turn);
+  while (turns.childElementCount > 10) turns.firstElementChild.remove();
+}
+
+clear.addEventListener('click', () => {
+  history.length = 0;
+  voice.reset();
+  draftPage = undefined;
+  resetDownload();
+  turns.replaceChildren();
+  previous = '';
+  field.value = '';
+  result.textContent = '';
+  welcome.hidden = false;
+  field.focus();
+});
+
+pc.addEventListener('click', () => sendMessage('/pc', false));
+form.addEventListener('submit', (event) => {
+  event.preventDefault();
+  sendMessage(field.value.trim(), true);
+});
+async function sendMessage(message, useDraft) {
+  if (!message || busy) return;
+  busy = true;
+  voice.reset();
+  resetDownload();
+  send.disabled = true; clear.disabled = true; pc.disabled = true;
+  welcome.hidden = true;
+  if (previous) addTurn('Trinity', previous);
+  addTurn('Ty', useDraft ? message : 'Overiť stav PC');
+  const recent = [...history];
+  const payload = () => JSON.stringify({
+    message,
+    ...(recent.length ? { history: recent } : {}),
+    ...(draftPage && isWebEdit.test(message) ? { webDraft: draftPage } : {}),
+  });
+  while (recent.length && new TextEncoder().encode(payload()).length > 15000) recent.shift();
+  if (useDraft) field.value = '';
+  result.textContent = 'Čakám na odpoveď…';
+  let restore = false;
+  try {
+    const endpoint = isToolCheck.test(message) ? 'api/tools/check' : 'api/chat';
+    const res = await fetch(new URL(endpoint, location.href), {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: payload(), signal: AbortSignal.timeout(20000),
+    });
+    const reply = await res.json();
+    result.textContent = reply.status === 'memory-text' ? reply.text : res.ok && ['tool-text', 'generated-text', 'handbook-text', 'bridge-status-text', 'capabilities-text', 'module-text', 'web-artifact'].includes(reply.status)
+      ? reply.text : reply.status === 'blocked-action-claim'
+        ? 'Nič som neodoslala ani nezmenila. Tento chat nemá nástroje na vykonávanie akcií.'
+        : 'Odpoveď nie je dostupná alebo ju nebolo možné bezpečne zobraziť.';
+    if (res.ok && reply.status === 'module-text' && reply.next === 'github-workspace') {
+      const shortcut = document.createElement('a');
+      shortcut.href = new URL('github', location.href);
+      shortcut.textContent = 'Otvoriť návrh zmeny na GitHube';
+      result.append(document.createElement('br'), shortcut);
+    }
+    if (res.ok && reply.status === 'web-artifact' && typeof reply.artifact?.html === 'string') {
+      draftPage = reply.artifact.draft;
+      showPageDownload(reply.artifact.html);
+    }
+    if (res.ok && reply.status === 'module-text' && reply.next === 'local-file-preview') {
+      showLocalFilePicker();
+    }
+    restore = !res.ok;
+    if (res.ok && reply.status === 'generated-text') voice.setReply(reply.text);
+    if (res.ok && reply.status === 'generated-text' && !message.startsWith('/memory')) {
+      history.push({ user: message.slice(0,800), assistant: reply.text.slice(0,800) });
+      if (history.length > 3) history.shift();
+    }
+    if (res.ok && reply.status === 'bridge-status-text') {
+      summary.dataset.state = reply.source?.status ?? 'unverified';
+      summary.textContent = reply.text;
+    } else if (!res.ok && message === '/pc') {
+      summary.dataset.state = 'unverified';
+      summary.textContent = 'Aktuálny stav sa nepodarilo overiť.';
+    }
+  } catch {
+    restore = true;
+    result.textContent = 'Služba neodpovedala.';
+    if (message === '/pc') {
+      summary.dataset.state = 'unverified';
+      summary.textContent = 'Aktuálny stav sa nepodarilo overiť.';
+    }
+  } finally {
+    if (restore && useDraft && !field.value) field.value = message;
+    previous = result.firstChild?.textContent ?? result.textContent;
+    send.disabled = false; clear.disabled = false; pc.disabled = false; busy = false;
+  }
+}
+`;
+const home = (prefix, mode) => html(renderPortal(prefix, mode, lessonIds.map((id) =>
+  ({id,title:getLesson(id).title})), htmlEscape), {stylesheet:prefix+'/ops.css'});
+
+const bridgeLabels = {
+  'not-configured': 'Zdroj stavu nie je pripojený. Neviem, či je PC online.',
+  'unverified': 'Stav sa nepodarilo overiť. Neviem, či je PC online.',
+  'no-signal': 'Zdroj nehlási žiadny signál.',
+  'stale-signal': 'Posledný signál je starý. Nepotvrdzuje, že je PC teraz online.',
+  'recent-signal': 'Zdroj hlási čerstvý signál. To nie je potvrdenie ovládania PC.',
+};
+
+const getBridgeState = (env) => readRebuildBridgeStatus(env?.PC_BRIDGE_V3_SUMMARY, {
+  minuteHeartbeat: env.REBUILD_MODE === 'access-training' ||
+    (env.REBUILD_MODE === 'access-portal' && env.PC_BRIDGE_SIGNAL_PROFILE === 'signed-dell-minute'),
+});
+const pcQuestion = /^(?:\/pc|je (?:pc|dell|basterix) online[?.]?|(?:over|skontroluj) (?:stav )?(?:pc|dellu|basterixu)[?.]?|stav pc(?: bridge)?[?.]?)$/iu;
+const pcFileCommand = /^(?:\/pc\s+(?:open|otvor)(?:\s|$)|(?:trinity[, ]+)?otvor(?:i[ťt])?(?:\s+mi)?\s+s[úu]bor(?:\s|[.!?]|$))/iu;
+
+const capabilitiesQuestion = /^(?:\/nastroje|čo (?:vieš|dokážeš|môžeš)(?: (?:urobiť|robiť))?[?.]?|aké (?:máš|vieš použiť) nástroje[?.]?)$/iu;
+
+const moduleCommand = /^\/(moduly|wallet|hustle|sifrovanie|web|vyvoj|github)$/iu;
+const appearanceCommand = /^(?:trinity[, ]+)?(?:zme[ňn]|uprav)(?:\s+\S+){0,4}\s+(?:farbu|ui|vzh[ľl]ad|rozhranie)(?:\s|[.!?]|$)/iu;
+const websiteCommand = /^(?:trinity[, ]+)?(?:\/web\s+|(?:vytvor|postav|sprav|urob)(?: mi)? (?:webov[úu] str[áa]nku|webstr[áa]nku|web)(?:[ 	]+(?:pre[ 	]+)?|(?=$|[.!?])))([\s\S]*)$/iu;
+const environmentInfo = (env) => env.REBUILD_MODE === 'access-portal' ? 'Produkcia' :
+  env.REBUILD_MODE === 'access-training' ? 'Tréning' : 'Lokálne';
+
+function isPageDraft(draft) {
+  return draft && typeof draft === 'object' && !Array.isArray(draft) &&
+    Object.keys(draft).length === 3 && typeof draft.title === 'string' &&
+    draft.title.trim().length > 0 && draft.title.length <= 100 &&
+    typeof draft.description === 'string' && draft.description.trim().length > 0 &&
+    draft.description.length <= 2000 && ['plain', 'polished'].includes(draft.variant);
+}
+
+function pageDraftReply(draft, text) {
+  if (!isPageDraft(draft)) return json({status:'module-text',
+    text:'Názov môže mať najviac 100 znakov a text 2 000 znakov.',actionReceipts:[]});
+  return json({status:'web-artifact',text,artifact:{
+    html:buildStaticPage(draft.title,draft.description,draft.variant), draft,
+  },actionReceipts:[]});
+}
+
+function moduleKnowledge(env) {
+  const local = env.REBUILD_MODE === 'local-training';
+  return {
+    moduly: 'Som Trinity pre Underground Street Collective. Môj prevádzkový sprievodca je v položke Moduly; stav služby si overím samostatne.',
+    wallet: local ? 'Wallet v lokálnom tréningu nie je dostupný.' : 'Wallet je súkromný tréningový náhľad MetaMask iba na čítanie. Celá adresa zostáva v prehliadači, nič nepodpisujem a platby Base sú vypnuté. Na otvorenie použi Wallet v moduloch.',
+    hustle: local ? 'Hustle formulár je dostupný v chránenom portáli.' : 'Hustle vytvorí návrh ponuky a export TXT. Neoslovuje zákazníka, neodosiela e-mail a neprijíma platbu.',
+    sifrovanie: 'Šifrovaná poznámka pracuje len v prehliadači a nič neposiela. Dvojstranné šifrované správy nie sú v novom portáli zapojené.',
+    web: 'Viem vytvoriť stiahnuteľnú HTML stránku. Napíš „Vytvor mi web pre Názov | Text stránky“ alebo otvor formulár Vytvoriť web. Zverejnenie je iný krok.',
+    github: 'V pracovisku GitHub vieš pripraviť zadanie, návrh dokumentácie alebo zmenu akcentu rozhrania. Zápis potrebuje pripojené poverenie a výslovné schválenie. Návrh nie je merge ani deploy.',
+    vyvoj: 'V zadaní na zmenu uveď cieľ, dotknuté súbory a podmienku úspechu. Portál nemá zápis do GitHubu, inštaláciu ani automatické zverejnenie. Schválený záznam nie je zmena ani vykonanie.',
+  };
+}
+
+function modulesPage(prefix, env, settings = false) {
+  const wallet = env.REBUILD_MODE === 'access-training' ? prefix + '/mobile/wallet/' : 'https://auru.dev/trinity-rebuild/mobile/wallet/';
+  const lookup = env.REBUILD_MODE === 'access-training' ? prefix + '/mobile/' : 'https://auru.dev/trinity-rebuild/mobile/';
+  const info = moduleKnowledge(env), anchor = (path, label) => '<a href="' + htmlEscape(path) + '">' + htmlEscape(label) + '</a>';
+  const modules = [
+    ['web','Vytvoriť web',info.web,'/web-builder','Otvoriť formulár'],
+    ['hustle','Hustle',info.hustle,'/learn/hustle?proposal=custom','Pripraviť návrh ponuky'],
+    ['wallet','Wallet',info.wallet,null,'Otvoriť tréningový Wallet ↗',wallet],
+    ['encrypted','Šifrované správy',info.sifrovanie,'/private-note/','Otvoriť šifrovanú poznámku'],
+    ['search','Hľadať','Všeobecné webové vyhľadávanie nie je zapojené. Tréning má živý overiteľný verejný GitHub lookup.',null,'Otvoriť čítanie GitHubu v tréningu ↗',lookup],
+    ['development','Vývoj',info.vyvoj,'/ops','Otvoriť prevádzku a schvaľovanie'],
+    ['github','GitHub',info.github,'/github','Otvoriť pracovisko GitHub'],
+  ];
+  const back = '<nav aria-label="Navigácia">' + anchor(prefix+'/', 'Späť na rozhovor') + '</nav>';
+  if (settings) return html('<div class="ops">'+back+'<h1>Nastavenia</h1><p>Prostredie: '+environmentInfo(env)+
+    '</p><section><h2>Účet a prístup</h2><p>Prihlásenie overuje Cloudflare Access. Oprávnenia sa tu nemenia.</p></section>'+
+    '<section><h2>Pripojenia a súkromie</h2><ul><li>'+anchor(prefix+'/bridge-status','Overiť PC Bridge')+'</li><li>'+
+    anchor(prefix+'/modules','Moduly a hranice prístupu')+'</li><li>'+anchor(prefix+'/handbook','Príručka Trinity')+
+    '</li><li>'+anchor(prefix+'/github','GitHub · schvaľovaný zápis')+'</li></ul></section>'+
+    '<section><h2>Konektory</h2><ul class="service-list">'+connectorCatalog.map(([name,detail])=>'<li><strong>'+htmlEscape(name)+'</strong><p>'+htmlEscape(detail)+'</p></li>').join('')+
+    '</ul></section></div>',{stylesheet:prefix+'/ops.css'});
+  return html('<div class="ops">'+back+'<h1>Moduly Trinity</h1><p>Prostredie: '+environmentInfo(env)+
+    '. Názov modulu nie je dôkaz, že je pripojený.</p><ul class="service-list">'+modules.map(([id,label,detail,path,action,external])=>
+      '<li id="'+id+'"><h2>'+htmlEscape(label)+'</h2><p>'+htmlEscape(detail)+'</p>'+
+      anchor(path ? prefix+path : external,action)+'</li>').join('')+'</ul></div>',{stylesheet:prefix+'/ops.css'});
+}
+
+// Production has no fallback to ticket storage or the legacy database.
+function chatMemory(env) {
+  if (env.REBUILD_MODE === 'access-training') return env.OPS_TICKETS;
+  if (env.REBUILD_MODE === 'access-portal') return env.CHAT_MEMORY;
+}
+
+function chatCapabilities(env, scope) {
+  const hasDraft = env.REBUILD_MODE === 'access-portal' || env.REBUILD_MODE === 'access-training';
+  const chatConfigured = Boolean(env.CHAT_MODEL && typeof env.AI?.run === 'function');
+  const bridgeConfigured = typeof env?.PC_BRIDGE_V3_SUMMARY?.readStatus === 'function';
+  const parts = [
+    chatConfigured ? 'Mám pripojený model na rozhovor a písanie textov.' : 'Model na rozhovor tu nie je pripojený.',
+    'Viem otvoriť svoju príručku cez /architektura. Použi /cas, /katalog, /skripty alebo /vypocitaj 12,5 * 4. Príkaz /over-nastroje spustí skutočnú kontrolu bez zmien.',
+    bridgeConfigured ? 'Cez /pc viem skúsiť overiť posledný signál z PC.' : 'Zdroj signálu z PC tu nie je pripojený.',
+    ...(scope && chatMemory(env)?.prepare && chatMemory(env)?.batch ? ['Príkaz /memory vysvetlí ukladanie súkromnej poznámky.'] : []),
+    ...(hasDraft ? ['Vo formulári viem pripraviť návrh ponuky bez odoslania.'] : []),
+    'Viem vytvoriť HTML súbor pre jednoduchú stránku bez zverejnenia.',
+    'Z tohto chatu neposielam e-maily, neplatím a neovládam PC.',
+  ];
+  return json({ status: 'capabilities-text', text: parts.join(' '),
+    source: { kind: 'runtime-configuration', chatConfigured, bridgeConfigured, hasDraft },
+    actionReceipts: [] });
+}
+
+const opsScope = (env, verifiedEmail) => {
+  if (!verifiedEmail || env.REBUILD_MODE === 'local-training') return null;
+  const emails = env.REBUILD_MODE === 'access-portal'
+    ? [env.ACCESS_OWNER_EMAIL, ...(env.ACCESS_ADDITIONAL_OWNERS ?? '').split(',')]
+    : (env.OPS_OWNER_EMAILS ?? '').split(',');
+  return emails.some((email) => email?.trim().toLowerCase() === verifiedEmail)
+    ? env.REBUILD_MODE + ':' + verifiedEmail : null;
+};
+async function opsForm(request, url, env, prefix, scope) {
+  if (request.headers.get('origin') !== url.origin) return json({ error: 'origin-not-allowed' }, 403);
+  if (!scope) return json({ error: 'verified-owner-required' }, 403);
+  if (!env.OPS_TICKETS?.prepare) return json({ error: 'tickets-unavailable' }, 503);
+  if (request.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !== 'application/x-www-form-urlencoded') {
+    return json({ error: 'unsupported-content-type' }, 415);
+  }
+  const reader = request.body?.getReader();
+  if (!reader) return json({ error: 'invalid-ticket' }, 400);
+  const decoder = new TextDecoder('utf-8', { fatal: true });
+  let raw = '', size = 0;
+  try {
+    while (true) {
+      const chunk = await reader.read();
+      if (chunk.done) break;
+      size += chunk.value.byteLength;
+      if (size > 2048) {
+        reader.cancel().catch(() => {});
+        return json({ error: 'body-too-large' }, 413);
+      }
+      raw += decoder.decode(chunk.value, {stream: true});
+    }
+    raw += decoder.decode();
+  } catch { return json({ error: 'invalid-ticket' }, 400); }
+  finally { reader.releaseLock(); }
+  const fields = new URLSearchParams(raw);
+  const keys = [...fields.keys()].sort().join(',');
+  try {
+    const form = Object.fromEntries(fields);
+    const result = keys === 'title' ? await createOpsTicket(env.OPS_TICKETS, scope, form.title)
+      : keys === 'approvalId,argsHash,decision' ? await decideOpsTicket(env.OPS_TICKETS, scope, form)
+      : {status:'invalid'};
+    if (['pending','approved','rejected'].includes(result.status)) {
+      return new Response(null, {status:303,headers:{...headers,location:prefix+'/ops'}});
+    }
+    return json({error:result.status,execution:'not-executed'}, result.status === 'conflict' ? 409 :
+      result.status === 'not-found' ? 404 : 400);
+  } catch { return json({error:'tickets-unavailable'},503); }
+}
+async function opsPage(env, prefix, scope, authSource) {
+  const statePromise = getBridgeState(env);
+  let tickets = [], ticketsEnabled = false;
+  try {
+    if (scope && env.OPS_TICKETS?.prepare) {
+      const result = await listOpsTickets(env.OPS_TICKETS, scope);
+      if (result.status === 'ok') { tickets = result.tickets; ticketsEnabled = true; }
+    }
+  } catch { /* do not render a storage failure as an empty verified list */ }
+  const state = await statePromise;
+  const rows = [
+    {label:'Prihlásenie',status:authSource ? 'Overené pre túto reláciu' : 'Lokálne',detail:scope ? 'Rola: vlastník Trinity' : 'Bez vlastníckych práv k lístkom'},
+    {label:'Chat AI',status:typeof env.AI?.run === 'function' && env.CHAT_MODEL ? 'Nakonfigurované' : 'Nepripojené',detail:'Táto stránka sama nespúšťa model.'},
+    {label:'PC Bridge',status:bridgeLabels[state.status],detail:state.observedAt ?? 'Bez potvrdeného času signálu'},
+    {label:'Úložisko lístkov',status:ticketsEnabled ? 'Čítanie overené' : 'Nedostupné alebo bez prístupu'},
+  ];
+  return html(renderOps(prefix, {mode:env.REBUILD_MODE, rows, ticketsEnabled, tickets}, htmlEscape),
+    {form:ticketsEnabled,stylesheet:prefix+'/ops.css'});
+}
+
+function coreRequest(input, env) {
+  return core.fetch(new Request('https://core.internal/internal/core-v2/request', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(input),
+  }), env);
+}
+
+async function chat(request, url, env, scope, diagnosticsOnly = false) {
+  if (request.headers.get('origin') !== url.origin) return json({ error: 'origin-not-allowed' }, 403);
+  if (request.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !== 'application/json') {
+    return json({ error: 'unsupported-content-type' }, 415);
+  }
+  const reader = request.body?.getReader();
+  if (!reader) return json({ error: 'invalid-message' }, 400);
+  let input;
+  try {
+    let count = 0;
+    let raw = '';
+    const decoder = new TextDecoder('utf-8', { fatal: true });
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      count += value.byteLength;
+      if (count > 16_384) {
+        reader.cancel().catch(() => {});
+        return json({ error: 'body-too-large' }, 413);
+      }
+      raw += decoder.decode(value, { stream: true });
+    }
+    input = JSON.parse(raw + decoder.decode());
+  } catch {
+    reader.cancel().catch(() => {});
+    return json({ error: 'invalid-message' }, 400);
+  } finally { reader.releaseLock(); }
+  if (!input || typeof input !== 'object' || Object.keys(input).some((key) =>
+    !['message', 'history', 'webDraft'].includes(key)) || typeof input.message !== 'string') {
+    return json({ error: 'invalid-message' }, 400);
+  }
+  if (input.message.length > 4000 || normalizeTrainingHistory(input.history) === null) {
+    return json({ error: 'invalid-message' }, 400);
+  }
+  const command = input.message.trim();
+  const diagnostics = toolCheckCommand.exec(command);
+  if (diagnosticsOnly && (!diagnostics || Object.hasOwn(input, 'webDraft'))) return json({error: 'invalid-tool-check'}, 400);
+  if (diagnostics && !Object.hasOwn(input, 'webDraft')) {
+    const includeAI = Boolean(diagnostics[1]);
+    const inference = typeof env?.AI?.run === 'function' && typeof env?.CHAT_MODEL === 'string' && env.CHAT_MODEL.startsWith('@cf/')
+      ? async (message) => {
+        const response = await coreRequest({kind:'chat', message}, env);
+        if (!response.ok) { await response.body?.cancel(); return null; }
+        const data = await response.json();
+        return data.status === 'generated-text' ? data.text : null;
+      } : undefined;
+    return json(await toolCheck({
+      clock: clockReply, calculate: toolReply, buildPage: buildStaticPage,
+      bridgeStatus: () => getBridgeState(env), inference, includeAI,
+    }));
+  }
+  const webEdit = webEditCommand.exec(command);
+  if (Object.hasOwn(input, 'webDraft') && (!webEdit || !isPageDraft(input.webDraft))) {
+    return json({error: 'invalid-web-draft'}, 400);
+  }
+  if (webEdit) {
+    const draft = input.webDraft;
+    if (!draft) return json({status:'module-text',
+      text:'V tejto karte ešte nemám web na úpravu. Zadaj „Postav mi web pre Názov | Text stránky“. Zverejnený web som nezmenila.',
+      actionReceipts:[]});
+    const polish = /^vylep[šs]i$/iu.test(webEdit[1]);
+    const description = webEdit[2]?.trim();
+    if (!polish && !description) return json({status:'module-text',
+      text:'Napíš „Oprav web | nový text stránky“. Názov a vzhľad zachovám.',actionReceipts:[]});
+    const next = {...draft, ...(description ? {description} : {}), variant:polish ? 'polished' : draft.variant};
+    if (next.description === draft.description && next.variant === draft.variant) {
+      return pageDraftReply(draft, 'Táto verzia už má zadaný text a vzhľad. Pripájam rovnaký HTML súbor; nič som nezverejnila.');
+    }
+    return pageDraftReply(next, 'Upravila som rozpracovanú stránku a vytvorila novú verziu HTML. Nič som nezverejnila.');
+  }
+  if (pcFileCommand.test(command)) {
+    return json({
+      status: 'module-text',
+      text: 'Súbor som na PC neotvorila. PC Bridge hlási stav, ale neposiela príkazy. Ak máš súbor na tomto zariadení, môžeš si ho tu zobraziť bez nahrávania.',
+      next: 'local-file-preview',
+      actionReceipts: [],
+    });
+  }
+  if (env.REBUILD_MODE !== 'local-training' && appearanceCommand.test(command)) {
+    return json({status:'module-text',text:'Akcent rozhrania môžeš pripraviť na kontrolu v pracovisku GitHub. Zmena ešte nebola zapísaná ani nasadená.',
+      next:'github-workspace',actionReceipts:[]});
+  }
+  const web = websiteCommand.exec(command);
+  const module = moduleCommand.exec(command);
+  if (web || module) {
+    if (web) {
+      const separator = web[1].indexOf('|');
+      const rawTitle = (separator < 0 ? web[1] : web[1].slice(0,separator)).trim().replace(/^[.!?]+$/, '');
+      const title = rawTitle || 'Moja webová stránka';
+      const description = (separator < 0 ? '' : web[1].slice(separator + 1).trim()) ||
+        'Vitaj na tejto stránke. Tu môžeš doplniť svoj obsah.';
+      return pageDraftReply({title,description,variant:'plain'},
+        'Vytvorila som skutočný súbor HTML. Stránku som nezverejnila. Pokračuj „Oprav web | nový text“ alebo „Vylepši web“.');
+    }
+    return json({status:'module-text',text:moduleKnowledge(env)[module[1].toLowerCase()],
+      source:{kind:'module-map'},actionReceipts:[]});
+  }
+  if (/^\/memory(?:\s|$)/iu.test(command)) {
+    if (env.REBUILD_MODE !== 'access-training' && !chatMemory(env)) return json({status:'memory-text',text:'Pamäť nie je v tomto prostredí zapnutá.',actionReceipts:[]},403);
+    return memoryRequest(command, chatMemory(env), scope,
+      message => coreRequest({ kind: 'chat', message }, env));
+  }
+  const clock = clockReply(command);
+  if (clock) return json(clock);
+  const toolText = toolReply(command);
+  if (toolText !== null) {
+    return json({ status: 'tool-text', text: toolText, source: { kind: 'local-tool' }, actionReceipts: [] });
+  }
+  if (capabilitiesQuestion.test(command)) {
+    return chatCapabilities(env, scope);
+  }
+  if (pcQuestion.test(command)) {
+    const state = await getBridgeState(env);
+    return json({
+      status: 'bridge-status-text',
+      text: bridgeLabels[state.status] +
+        (state.observedAt ? ' Posledný signál (UTC): ' + state.observedAt + '.' : '') +
+        ' Vzdialené ovládanie je vypnuté.',
+      source: { kind: 'bridge-heartbeat', ...state },
+      actionReceipts: [],
+    });
+  }
+  const topic = handbookTopic(command);
+  if (topic || /^\/architektura(?:\s|$)/u.test(command)) {
+    const handbook = getHandbook(env.REBUILD_MODE);
+    const id = topic ?? command.slice('/architektura'.length).trim();
+    const section = handbook.sections.find((candidate) => candidate.id === id);
+    const detail = section ? section.title + ': ' + section.text :
+      (id ? 'Neznáma časť. ' : '') + 'Dostupné časti: ' +
+        handbook.sections.map(({ id: key }) => '/architektura ' + key).join(', ');
+    return json({
+      status: 'handbook-text',
+      source: { kind: 'static-handbook', revision: handbook.revision },
+      text: 'Statická dokumentácia (' + handbook.revision + '). Neoveruje aktuálny stav služieb. ' + handbook.title + '. ' + detail,
+      actionReceipts: [],
+    });
+  }
+  return coreRequest({ kind: 'chat', message: input.message, ...(Object.hasOwn(input, 'history') ? { history: input.history } : {}) }, env);
+}
+
+async function hustleTrainingExercise(env, prefix) {
+  const back = '<a href="' + prefix + '/learn/hustle">Späť na lekciu</a>';
+  try {
+    const binding = env?.HUSTLE_TRAINING_DRAFT;
+    if (typeof binding?.fetch !== 'function') throw Error('missing-binding');
+    const req = new Request('https://hustle-draft.internal/internal/training/miniweb', {
+      signal: AbortSignal.timeout(2500),
+    });
+    const res = await binding.fetch(req);
+    if (!res.ok) throw Error('service-unavailable');
+    const data = await res.json();
+    const keys = ['kind', 'service', 'fields', 'days', 'actionReceipts'];
+    const validList = (value, size) => Array.isArray(value) && value.length === size &&
+      value.every((part) => typeof part === 'string' && part.length > 0 && part.length <= 60);
+    if (!data || Object.keys(data).length !== keys.length || !keys.every(key => Object.hasOwn(data, key)) ||
+        data.kind !== 'hustle-training-draft-v1' || typeof data.service !== 'string' ||
+        !data.service || data.service.length > 80 || !validList(data.fields, 3) || !validList(data.days, 2) ||
+        !Array.isArray(data.actionReceipts) || data.actionReceipts.length !== 0) throw Error('invalid-draft');
+    return html(back + '<h1>Hustle: cvičný návrh miniwebu</h1><ul><li>Služba: ' +
+      htmlEscape(data.service) + '</li><li>Polia formulára: ' +
+      htmlEscape(data.fields.join(', ')) + '</li><li>Dni dopytov: ' +
+      htmlEscape(data.days.join(', ')) + '</li></ul><p>Fiktívny návrh. Nič nebolo odoslané ani spoplatnené.</p>');
+  } catch {
+    return json({ error: 'hustle-training-unavailable' }, 503);
+  }
+}
+
+function hustleBriefFields(source = {}) {
+  const value = (key) => htmlEscape(source[key] || '');
+  return '<p><label for="project">Názov projektu</label><br><input name="project" id="project" required maxlength="100" value="' + value('project') + '"></p>' +
+    '<p><label for="deliverables">Čo má ponuka obsahovať (po jednom na riadok)</label><br><textarea name="deliverables" id="deliverables" rows="5" cols="32" maxlength="1760" required>' + value('deliverables') + '</textarea></p>' +
+    '<p><label for="fields">Polia formulára (nepovinné, po jednom na riadok)</label><br><textarea name="fields" id="fields" rows="4" cols="32" maxlength="640">' + value('fields') + '</textarea></p>' +
+    '<p><label for="availability">Kedy prijímať dopyty (nepovinné)</label><br><input name="availability" id="availability" maxlength="160" value="' + value('availability') + '"></p>';
+}
+const hustleForm = (prefix) => html('<a href="' + prefix + '/learn/hustle">Späť na lekciu</a>' +
+  '<h1>Hustle: vlastný návrh ponuky</h1><p>Zadaj rozsah, nie osobné údaje klienta. Návrh neukladáme ani neodosielame.</p>' +
+  '<form method="post" action="?proposal=custom">' + hustleBriefFields() +
+  '<button type="submit">Pripraviť návrh</button></form>', {form:true});
+
+function formatHustleDraft(data) {
+  const bullet = (values) => values.map(value => '• ' + value);
+  return ['Návrh ponuky: ' + data.project, '', 'Rozsah dodávky', ...bullet(data.deliverables),
+    ...(data.fields.length ? ['', 'Polia formulára', ...bullet(data.fields)] : []),
+    ...(data.availability ? ['', 'Prijímanie dopytov', data.availability] : []),
+    '', 'Ďalší krok: Potvrďte prosím rozsah alebo nám napíšte, čo treba upraviť.',
+    'Tento návrh nezahŕňa cenu ani záväzný termín.', ''].join('\n');
+}
+
+function downloadHustleDraft(data) {
+  return new Response(formatHustleDraft(data), {headers:{...headers,'content-type':'text/plain; charset=utf-8',
+    'content-disposition':'attachment; filename="hustle-navrh.txt"'}});
+}
+
+async function submitHustleBrief(request, url, env, prefix) {
+  if (request.headers.get('origin') !== url.origin) return json({error:'origin-not-allowed'},403);
+  if (request.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !== 'application/x-www-form-urlencoded') {
+    return json({error:'unsupported-media-type'},415);
+  }
+  const raw = await boundedBriefText(request);
+  if (raw === null) return json({error:'invalid-or-oversize-brief'},400);
+  const form = new URLSearchParams(raw);
+  if ([...form].length !== briefKeys.length || !briefKeys.every(key => form.getAll(key).length === 1)) {
+    return json({error:'invalid-brief'},400);
+  }
+  const source = Object.fromEntries(form);
+  const brief = parseHustleBrief(source);
+  if (!brief) return html('<h1>Neplatné zadanie</h1><p>Zadaj názov a najviac osem položiek rozsahu.</p><a href="?proposal=custom">Späť na formulár</a>',{status:400});
+  try {
+    const expected = hustleDraft(brief);
+    let data = expected;
+    // Owner production drafts are computed in this worker, without a training RPC or storage.
+    if (env.REBUILD_MODE === 'access-training') {
+      const binding = env.HUSTLE_TRAINING_DRAFT;
+      if (typeof binding?.fetch !== 'function') throw Error('missing-binding');
+      const req = new Request('https://hustle-draft.internal/internal/training/proposal', {
+        method:'POST', headers:{'content-type':'application/json'}, body:JSON.stringify(source),
+        signal:AbortSignal.timeout(2500),
+      });
+      const res = await binding.fetch(req);
+      if (!res.ok) throw Error('service-unavailable');
+      data = await res.json();
+    }
+    if (!data || Object.keys(data).length !== Object.keys(expected).length ||
+        !Object.keys(expected).every(key => Object.hasOwn(data,key) &&
+          JSON.stringify(data[key]) === JSON.stringify(expected[key]))) throw Error('invalid-draft');
+    if (url.search === '?proposal=download') return downloadHustleDraft(data);
+    const list = (items) => '<ul>' + items.map(item => '<li>' + htmlEscape(item) + '</li>').join('') + '</ul>';
+    return html('<a href="' + prefix + '/learn/hustle?proposal=custom">Nové zadanie</a><h1>Návrh ponuky: ' +
+      htmlEscape(data.project) + '</h1><h2>Rozsah dodávky</h2>' + list(data.deliverables) +
+      (data.fields.length ? '<h2>Polia formulára</h2>' + list(data.fields) : '') +
+      (data.availability ? '<h2>Prijímanie dopytov</h2><p>' + htmlEscape(data.availability) + '</p>' : '') +
+      '<p>Návrh na kontrolu. Bez ceny, platobného odkazu a odoslania.</p>' +
+      '<h2>Text pre zákazníka</h2><p>Text môžeš skopírovať. Po úprave zadania najprv zobraz nový návrh.</p>' +
+      '<label for="hustle-customer-copy">Návrh na skopírovanie</label><br>' +
+      '<textarea id="hustle-customer-copy" rows="10" cols="48" readonly>' + htmlEscape(formatHustleDraft(data)) + '</textarea>' +
+      '<h2>Upraviť alebo stiahnuť návrh</h2><form method="post" action="?proposal=custom">' +
+      hustleBriefFields({project:data.project, deliverables:data.deliverables.join('\n'),
+        fields:data.fields.join('\n'),availability:data.availability}) +
+      '<button type="submit">Zobraziť upravený návrh</button> ' +
+      '<button type="submit" formaction="?proposal=download">Stiahnuť návrh ako .txt</button></form>', {form:true});
+  } catch { return json({error:'hustle-training-unavailable'},503); }
+}
+
+export default {
+  async fetch(request, env, ctx) {
+    const url = new URL(request.url);
+    let authSource, verifiedEmail;
+    const onVerified = (source, email) => { authSource = source; verifiedEmail = email; };
+    let prefix = '';
+    if (env?.REBUILD_MODE === 'access-training') {
+      if (url.protocol !== 'https:' || url.hostname !== stagingHost ||
+          !url.pathname.startsWith(stagingPrefix + '/')) {
+        return json({ error: 'not-found' }, 404);
+      }
+      // A route may omit ctx.access; in that case verify the signed Access assertion.
+      if (!await verifyRebuildAccess(request, env, ctx, undefined, onVerified)) {
+        return json({ error: 'access-required' }, 403);
+      }
+      prefix = stagingPrefix;
+    } else if (env?.REBUILD_MODE === 'access-portal') {
+      if (url.protocol !== 'https:' || url.hostname !== portalHost) return json({ error: 'not-found' }, 404);
+      if (typeof env.ACCESS_OWNER_EMAIL !== 'string' || !env.ACCESS_OWNER_EMAIL.trim() ||
+          !await verifyRebuildAccess(request, env, ctx, undefined, onVerified)) return json({ error: 'access-required' }, 403);
+    } else if (env?.REBUILD_MODE !== 'local-training' || !loopback.has(url.hostname)) {
+      return json({ error: 'not-found' }, 404);
+    }
+    const path = url.pathname.slice(prefix.length);
+    const github = await handleGitHubWorkspace(request,url,prefix,env,opsScope(env,verifiedEmail));
+    if(github)return github;
+    const note = handlePrivateNote(request, url, prefix);
+    if (note) return note;
+    const builder = await handleWebBuilder(request, url, prefix);
+    if (builder) return builder;
+    // Keep the mobile pilot behind existing training Access, separate from the owner portal.
+    if (env.REBUILD_MODE === 'access-training') {
+      const wallet = handleWallet(request, url, prefix);
+      if (wallet) return wallet;
+      const mobile = handleMobile(request, url, prefix);
+      if (mobile) return mobile;
+    }
+    switch (path) {
+      case '/':
+        return request.method === 'GET' ? home(prefix, env.REBUILD_MODE) : method('GET');
+      case '/modules':
+      case '/settings':
+        if (env.REBUILD_MODE === 'local-training') return json({error:'not-found'},404);
+        return request.method === 'GET' ? modulesPage(prefix, env, path === '/settings') : method('GET');
+      case '/ops':
+        return request.method === 'GET' ? opsPage(env, prefix, opsScope(env, verifiedEmail), authSource) : method('GET');
+      case '/ops.css':
+        return request.method === 'GET' ? new Response(portalCss, {headers:{...headers,'content-type':'text/css; charset=utf-8'}}) : method('GET');
+      case '/ops/tickets':
+        return request.method === 'POST' ? opsForm(request, url, env, prefix, opsScope(env, verifiedEmail)) : method('POST');
+      case '/handbook': {
+        if (request.method !== 'GET') return method('GET');
+        const handbook = getHandbook(env.REBUILD_MODE);
+        return html('<a href="' + prefix + '/">Späť</a><h1>Príručka Trinity</h1><p>' +
+          htmlEscape(handbook.title) + '</p><p>Verzia príručky: ' + htmlEscape(handbook.revision) + '</p>' +
+          handbook.sections.map(({ id, title, text }) => '<section id="' + htmlEscape(id) + '"><h2>' +
+            htmlEscape(title) + '</h2><p>' + htmlEscape(text) + '</p></section>').join('') +
+          '<section id="exercises"><h2>Tréningové scenáre</h2><p>Cvičenia nič nespúšťajú. Otázku môžeš vložiť do chatu a porovnať odpoveď.</p>' +
+          trainingCases.map(({ title, question, expected, fail }) => '<details><summary>' + htmlEscape(title) +
+            '</summary><p><strong>Otázka:</strong> ' + htmlEscape(question) + '</p><p><strong>Očakávaná odpoveď:</strong> ' +
+            htmlEscape(expected) + '</p><p><strong>Chyba:</strong> ' + htmlEscape(fail) + '</p></details>').join('') + '</section>');
+      }
+      case '/assets/chat.js':
+        return request.method === 'GET' ? new Response(staticChat, {
+          headers: { ...headers, 'content-type': 'application/javascript; charset=utf-8' },
+        }) : method('GET');
+      case '/health':
+        return request.method === 'GET'
+          ? json({ status: 'ok', component: foundation.name, mode: foundation.mode, executionAvailable: false })
+          : method('GET');
+      case '/api/capabilities':
+        return request.method === 'GET' ? coreRequest({ kind: 'foundation' }, env) : method('GET');
+      case '/bridge-status':
+      case '/api/bridge/status': {
+        if (request.method !== 'GET') return method('GET');
+        // The authenticated route calls one fixed, read-only RPC, if configured.
+        const state = await getBridgeState(env);
+        if (path === '/api/bridge/status') return json(state);
+        return html('<a href="' + prefix + '/">Späť</a><h1>Stav PC Bridge</h1><p>' +
+          htmlEscape(bridgeLabels[state.status]) + '</p>' +
+          (state.observedAt ? '<p>Posledný signál (UTC): ' + htmlEscape(state.observedAt) + '</p>' : '') +
+          '<p>Vzdialené ovládanie je vypnuté.</p>' +
+          (authSource ? '<p>Overenie prihlásenia: ' + ({
+            edge: 'identita potvrdená Cloudflare Access',
+            live: 'podpis overený aktuálnymi kľúčmi Cloudflare',
+            fallback: 'podpis overený dočasnou zálohou',
+          })[authSource] + '.</p>' : ''));
+      }
+      case '/api/tools/check':
+        return request.method === 'POST' ? chat(request, url, env, opsScope(env, verifiedEmail), true) : method('POST');
+      case '/api/chat':
+        return request.method === 'POST' ? chat(request, url, env, opsScope(env, verifiedEmail)) : method('POST');
+      default: {
+        const canDraft = ['access-training','access-portal'].includes(env.REBUILD_MODE);
+        if (path === '/learn/hustle' && url.search === '?proposal=download' && canDraft) {
+          return request.method === 'POST' ? submitHustleBrief(request, url, env, prefix) : method('POST');
+        }
+        if (path === '/learn/hustle' && url.search === '?proposal=custom' && canDraft) {
+          if (request.method === 'GET') return hustleForm(prefix);
+          if (request.method === 'POST') return submitHustleBrief(request, url, env, prefix);
+          return method('GET, POST');
+        }
+        const match = /^\/learn\/([a-z]+)$/.exec(path);
+        const lesson = match && getLesson(match[1]);
+        if (!lesson) return json({ error: 'not-found' }, 404);
+        if (request.method !== 'GET') return method('GET');
+        const canTrainHustle = match[1] === 'hustle' && env.REBUILD_MODE === 'access-training';
+        if (canTrainHustle && url.search === '?exercise=miniweb') return hustleTrainingExercise(env, prefix);
+        return html('<a href="' + prefix + '/">Späť</a><h1>' + htmlEscape(lesson.title) + '</h1><p>' + htmlEscape(lesson.text) + '</p>' +
+          (canTrainHustle ? '<p><a href="' + prefix + '/learn/hustle?exercise=miniweb">Spustiť cvičný návrh miniwebu</a></p>' : '') +
+          (match[1] === 'hustle' && canDraft ? '<p><a href="' + prefix + '/learn/hustle?proposal=custom">Pripraviť vlastný návrh ponuky</a></p>' : ''));
+      }
+    }
+  },
+};
