@@ -1,0 +1,77 @@
+name: Trinity CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Full Test Suite & Validation
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # Previous release document snapshots require the comparison commit.
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Validate documentation and previous snapshots
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          node --test tests/rotate-documentation.test.mjs
+          node scripts/sync-release-docs.mjs --check
+          if [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ && ! "$BASE_SHA" =~ ^0{40}$ ]]; then
+            node scripts/rotate-documentation.mjs --base "$BASE_SHA" --check
+            # Every product-code change must carry a maintained documentation change.
+            if git diff --name-only --diff-filter=ACMRT "$BASE_SHA" -- Trinity/src packages/trinity-v2/src | grep -q .; then
+              if ! git diff --name-only --diff-filter=ACMRT "$BASE_SHA" -- '*.md' | grep -Ev '^(\.|Archive/)|(^|/)AGENTS\.md$' | grep -q .; then
+                echo 'Product code changed without an active documentation update.' >&2
+                exit 1
+              fi
+            fi
+          fi
+
+      - name: Install dependencies
+        run: |
+          npm ci --ignore-scripts
+          npm --prefix packages/contracts ci --ignore-scripts
+          npm --prefix packages/crypto-core ci --ignore-scripts || npm --prefix packages/crypto-core ci --legacy-peer-deps --ignore-scripts
+          npm --prefix Jericho-Worker ci
+
+          npm --prefix contracts/tetrakis ci
+          npm --prefix Trinity ci
+
+
+      - name: Verify shared chat, truth checks and scheduled tasks
+        run: npm run test:unified-chat
+
+      - name: Ensure native workspace search dependency
+        run: |
+          if ! command -v rg >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install --yes ripgrep
+          fi
+          rg --version
+
+      - name: Check production deployment approval policy
+        run: node --test tests/production-deploy-workflow.test.mjs
+
+      - name: Run Full Test Suite
+        run: |
+          npm --prefix Auru-Dev-Worker test
+          npm test
+
+      - name: Validate Cloudflare Secrets Store metadata
+        run: node Trinity/scripts/secrets-store-doctor.mjs

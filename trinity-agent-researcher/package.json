@@ -1,0 +1,16 @@
+{
+    "type": "module",
+    "version": "1.0.0",
+    "name": "trinity-agent-researcher",
+    "description": "Trinity Autonomous Multi-Hop Web & Document Researcher",
+    "scripts": {
+        "deploy": "wrangler deploy --config wrangler.toml",
+        "dev": "wrangler dev --config wrangler.toml"
+    },
+    "devDependencies": {
+        "@cloudflare/workers-types": "^5.20261104.1",
+        "typescript": "^5.6.3",
+        "wrangler": "^4.158.0"
+    },
+    "main": "src/index.ts"
+}
